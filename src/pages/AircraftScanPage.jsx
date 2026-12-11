@@ -14,8 +14,10 @@ import {
   doc,
   getDoc,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
+  where,
 } from "firebase/firestore";
 
 import {
@@ -649,6 +651,16 @@ export default function AircraftScanPage({
     strictManifest,
     setStrictManifest,
   ] = useState(false);
+
+  const [
+    expectedBagTags,
+    setExpectedBagTags,
+  ] = useState([]);
+
+  const [
+    flightBagTagRecords,
+    setFlightBagTagRecords,
+  ] = useState([]);
 
   const [
     completing,
@@ -1378,6 +1390,75 @@ export default function AircraftScanPage({
   ]);
 
   useEffect(() => {
+    if (!flightId) {
+      setExpectedBagTags([]);
+      return undefined;
+    }
+
+    const unsubscribe = onSnapshot(
+      collection(
+        db,
+        "flights",
+        flightId,
+        "allowedBagTags"
+      ),
+      (snapshot) => {
+        setExpectedBagTags(
+          snapshot.docs
+            .map((item) =>
+              normalizeBagTag(
+                item.data()?.tag || item.id
+              )
+            )
+            .filter(Boolean)
+        );
+      },
+      (error) => {
+        console.error(
+          "Aircraft expected tags snapshot error:",
+          error
+        );
+        setExpectedBagTags([]);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [flightId]);
+
+  useEffect(() => {
+    if (!flightId) {
+      setFlightBagTagRecords([]);
+      return undefined;
+    }
+
+    const flightTagsQuery = query(
+      collection(db, "bagTags"),
+      where("currentFlightId", "==", flightId)
+    );
+
+    const unsubscribe = onSnapshot(
+      flightTagsQuery,
+      (snapshot) => {
+        setFlightBagTagRecords(
+          snapshot.docs.map((item) => ({
+            id: item.id,
+            ...item.data(),
+          }))
+        );
+      },
+      (error) => {
+        console.error(
+          "Aircraft bag tracking snapshot error:",
+          error
+        );
+        setFlightBagTagRecords([]);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [flightId]);
+
+  useEffect(() => {
     focusScanner(
       250
     );
@@ -1416,13 +1497,20 @@ export default function AircraftScanPage({
   const bagroomTotal =
     receivingScans.length;
 
+  const operationalExpectedTotal =
+    typeof flight?.operationalExpectedBagCount === "number"
+      ? flight.operationalExpectedBagCount
+      : typeof flight?.checkedBagsTotal === "number"
+        ? flight.checkedBagsTotal
+        : expectedBagTags.length > 0
+          ? expectedBagTags.length
+          : null;
+
   const missingNow =
-    typeof flight
-      ?.checkedBagsTotal ===
-    "number"
+    typeof operationalExpectedTotal === "number"
       ? Math.max(
           0,
-          flight.checkedBagsTotal -
+          operationalExpectedTotal -
             scans.length
         )
       : null;
@@ -1505,6 +1593,57 @@ export default function AircraftScanPage({
       );
     }, [
       scans,
+    ]);
+
+  const flightBagTagRecordMap =
+    useMemo(() => {
+      const map = new Map();
+
+      for (const item of flightBagTagRecords) {
+        const tag = normalizeBagTag(
+          item.tag || item.id
+        );
+
+        if (tag) {
+          map.set(tag, item);
+        }
+      }
+
+      return map;
+    }, [flightBagTagRecords]);
+
+  const missingExpectedTags =
+    useMemo(() => {
+      return expectedBagTags
+        .filter((tag) => !loadedTagSet.has(tag))
+        .map((tag) => {
+          const tracking =
+            flightBagTagRecordMap.get(tag);
+
+          return {
+            tag,
+            lastSeenLocation:
+              tracking?.lastSeenLocation ||
+              tracking?.location ||
+              "unknown",
+            lastSeenAt:
+              tracking?.lastSeenAt ||
+              tracking?.updatedAt ||
+              tracking?.firstSeenAt ||
+              null,
+            lastSeenBy:
+              tracking?.lastSeenBy ||
+              tracking?.updatedBy ||
+              null,
+            source:
+              tracking?.source ||
+              null,
+          };
+        });
+    }, [
+      expectedBagTags,
+      loadedTagSet,
+      flightBagTagRecordMap,
     ]);
 
   const pendingReceivingScans =
@@ -4545,14 +4684,16 @@ export default function AircraftScanPage({
       }
 
       const checkedTotal =
-        flight.checkedBagsTotal;
+        typeof flight.operationalExpectedBagCount === "number"
+          ? flight.operationalExpectedBagCount
+          : flight.checkedBagsTotal;
 
       if (
         typeof checkedTotal !==
         "number"
       ) {
         const message =
-          "Gate checked bags total not entered.";
+          "Operational expected bag total is not available.";
 
         await logAircraftIncident({
           action:
@@ -6296,10 +6437,10 @@ export default function AircraftScanPage({
                           "0.86rem",
                       }}
                     >
-                      Gate total:{" "}
+                      Expected:{" "}
                       <strong>
                         {
-                          flight.checkedBagsTotal
+                          operationalExpectedTotal ?? "-"
                         }
                       </strong>
 
@@ -6946,7 +7087,107 @@ export default function AircraftScanPage({
             </p>
           </section>
 
-          <section
+                    {missingExpectedTags.length > 0 && (
+            <section
+              style={{
+                marginBottom: 12,
+                padding: 12,
+                borderRadius: 12,
+                border: "1px solid #fecaca",
+                background: "#fef2f2",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div>
+                  <h3 style={{ margin: 0 }}>
+                    Missing Expected Bags
+                  </h3>
+                  <p
+                    style={{
+                      margin: "4px 0 0",
+                      color: "#7f1d1d",
+                      fontSize: "0.76rem",
+                    }}
+                  >
+                    Expected by Counter Close / Bingo Sheet / Gate Last Minute, but not yet loaded.
+                  </p>
+                </div>
+
+                <span style={miniPill}>
+                  {missingExpectedTags.length}
+                </span>
+              </div>
+
+              <div
+                style={{
+                  marginTop: 9,
+                  display: "grid",
+                  gap: 6,
+                  maxHeight: 260,
+                  overflow: "auto",
+                }}
+              >
+                {missingExpectedTags.map((item) => (
+                  <div
+                    key={item.tag}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      flexWrap: "wrap",
+                      padding: 8,
+                      borderRadius: 9,
+                      background: "white",
+                      border: "1px solid #fee2e2",
+                    }}
+                  >
+                    <strong
+                      style={{
+                        fontFamily:
+                          "ui-monospace, monospace",
+                      }}
+                    >
+                      {item.tag}
+                    </strong>
+
+                    <div
+                      style={{
+                        textAlign: compactScreen
+                          ? "left"
+                          : "right",
+                        color: "#64748b",
+                        fontSize: "0.72rem",
+                      }}
+                    >
+                      <div>
+                        Last:{" "}
+                        <strong>
+                          {getReceivingLocationLabel(
+                            item.lastSeenLocation
+                          )}
+                        </strong>
+                      </div>
+                      <div>
+                        {formatDateTime(
+                          item.lastSeenAt
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+<section
             style={{
               border:
                 "1px solid #e5e7eb",
