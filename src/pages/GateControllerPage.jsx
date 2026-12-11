@@ -9,7 +9,7 @@ import React, {
 
 import {
   collection,
-  deleteDoc,
+  runTransaction, getDocsFromServer,
   doc,
   getDoc,
   getDocs,
@@ -19,12 +19,10 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  writeBatch,
 } from "firebase/firestore";
 
 import {
   db,
-  storage,
 } from "../firebase";
 
 import {
@@ -33,17 +31,7 @@ import {
   startSystemTimer,
 } from "../utils/systemLogger.js";
 
-import * as pdfjsLib from "pdfjs-dist";
-import pdfWorker from "pdfjs-dist/build/pdf.worker?url";
-
-import {
-  ref as storageRef,
-  uploadBytes,
-  getDownloadURL,
-} from "firebase/storage";
-
-pdfjsLib.GlobalWorkerOptions.workerSrc =
-  pdfWorker;
+import { manifestFields } from "../utils/operationalManifest";
 
 const MOBILE_BREAKPOINT = 760;
 
@@ -640,220 +628,6 @@ function getTrackerEventLabel(
 }
 
 /* =========================
-   MANIFEST HELPERS
-========================= */
-
-function extractBagTagsFromText(
-  text,
-  {
-    exactLen =
-      10,
-  } = {}
-) {
-  const source =
-    String(
-      text ||
-        ""
-    );
-
-  const matches =
-    source.match(
-      /\d+/g
-    ) ||
-    [];
-
-  const tags =
-    matches
-      .map(
-        (
-          value
-        ) =>
-          value.trim()
-      )
-      .filter(
-        (
-          value
-        ) =>
-          value.length ===
-          exactLen
-      );
-
-  const seen =
-    new Set();
-
-  const unique =
-    [];
-
-  for (
-    const tag of tags
-  ) {
-    if (
-      !seen.has(
-        tag
-      )
-    ) {
-      seen.add(
-        tag
-      );
-
-      unique.push(
-        tag
-      );
-    }
-  }
-
-  return unique;
-}
-
-async function readFileAsText(
-  file
-) {
-  return new Promise(
-    (
-      resolve,
-      reject
-    ) => {
-      const reader =
-        new FileReader();
-
-      reader.onerror =
-        () => {
-          reject(
-            new Error(
-              "File read error"
-            )
-          );
-        };
-
-      reader.onload =
-        () => {
-          resolve(
-            String(
-              reader.result ||
-                ""
-            )
-          );
-        };
-
-      reader.readAsText(
-        file
-      );
-    }
-  );
-}
-
-async function readPdfAsText(
-  file
-) {
-  const arrayBuffer =
-    await file.arrayBuffer();
-
-  const pdf =
-    await pdfjsLib
-      .getDocument({
-        data:
-          arrayBuffer,
-      })
-      .promise;
-
-  let fullText =
-    "";
-
-  for (
-    let pageNumber = 1;
-    pageNumber <=
-    pdf.numPages;
-    pageNumber += 1
-  ) {
-    const page =
-      await pdf.getPage(
-        pageNumber
-      );
-
-    const content =
-      await page.getTextContent();
-
-    const strings =
-      content.items.map(
-        (
-          item
-        ) =>
-          item.str
-      );
-
-    fullText +=
-      `${strings.join(
-        " "
-      )}\n`;
-  }
-
-  return fullText;
-}
-
-async function uploadPdfForOcr({
-  file,
-  flightId,
-  user,
-}) {
-  const safeName =
-    String(
-      file.name ||
-        "manifest.pdf"
-    ).replaceAll(
-      " ",
-      "_"
-    );
-
-  const path =
-    `flights/${flightId}/manifests/` +
-    `${Date.now()}_${safeName}`;
-
-  const fileRef =
-    storageRef(
-      storage,
-      path
-    );
-
-  await uploadBytes(
-    fileRef,
-    file,
-    {
-      contentType:
-        "application/pdf",
-
-      customMetadata: {
-        flightId:
-          String(
-            flightId
-          ),
-
-        uploadedBy:
-          String(
-            user?.username ||
-              ""
-          ),
-
-        role:
-          String(
-            user?.role ||
-              ""
-          ),
-      },
-    }
-  );
-
-  const url =
-    await getDownloadURL(
-      fileRef
-    );
-
-  return {
-    path,
-    url,
-  };
-}
-
-/* =========================
    MAIN PAGE
 ========================= */
 
@@ -1125,20 +899,6 @@ export default function GateControllerPage({
   ========================= */
 
   const [
-    manifestText,
-    setManifestText,
-  ] = useState(
-    ""
-  );
-
-  const [
-    manifestTagsPreview,
-    setManifestTagsPreview,
-  ] = useState(
-    []
-  );
-
-  const [
     manifestMsg,
     setManifestMsg,
   ] = useState(
@@ -1150,53 +910,6 @@ export default function GateControllerPage({
     setManifestErr,
   ] = useState(
     ""
-  );
-
-  const [
-    importing,
-    setImporting,
-  ] = useState(
-    false
-  );
-
-  const [
-    strictManifest,
-    setStrictManifest,
-  ] = useState(
-    false
-  );
-
-  const [
-    scanInput,
-    setScanInput,
-  ] = useState(
-    ""
-  );
-
-  const scanRef =
-    useRef(
-      null
-    );
-
-  const [
-    scanMsg,
-    setScanMsg,
-  ] = useState(
-    ""
-  );
-
-  const [
-    scanErr,
-    setScanErr,
-  ] = useState(
-    ""
-  );
-
-  const [
-    savingScan,
-    setSavingScan,
-  ] = useState(
-    false
   );
 
   const [
@@ -1225,13 +938,6 @@ export default function GateControllerPage({
     setLoadingAllowed,
   ] = useState(
     true
-  );
-
-  const [
-    deletingTag,
-    setDeletingTag,
-  ] = useState(
-    ""
   );
 
   const [
@@ -1341,10 +1047,6 @@ export default function GateControllerPage({
     ""
   );
 
-  const debounceRef =
-    useRef(
-      null
-    );
 
   /* =========================
      COMPUTED
@@ -1712,15 +1414,6 @@ export default function GateControllerPage({
             );
           }
 
-          if (
-            typeof data
-              .strictManifest ===
-            "boolean"
-          ) {
-            setStrictManifest(
-              data.strictManifest
-            );
-          }
 
           if (
             data
@@ -2512,14 +2205,6 @@ export default function GateControllerPage({
   useEffect(() => {
     return () => {
       if (
-        debounceRef.current
-      ) {
-        clearTimeout(
-          debounceRef.current
-        );
-      }
-
-      if (
         gateBagTimerRef.current
       ) {
         clearTimeout(
@@ -2533,13 +2218,7 @@ export default function GateControllerPage({
      MORE COMPUTED VALUES
   ========================= */
 
-  const checkedBagsTotal =
-    typeof flight
-      ?.checkedBagsTotal ===
-    "number"
-      ? flight
-          .checkedBagsTotal
-      : null;
+  const checkedBagsTotal = flight?.operationalExpectedBagCount ?? flight?.checkedBagsTotal ?? null;
 
   const missing =
     checkedBagsTotal ===
@@ -3909,992 +3588,6 @@ export default function GateControllerPage({
     };
 
   /* =========================
-     STRICT MANIFEST
-  ========================= */
-
-  const updateStrictManifest =
-    async (
-      nextValue
-    ) => {
-      setManifestMsg(
-        ""
-      );
-
-      setManifestErr(
-        ""
-      );
-
-      if (
-        !canEdit
-      ) {
-        const message =
-          "No permission to change Strict Manifest.";
-
-        setManifestErr(
-          message
-        );
-
-        await logGateIncident({
-          action:
-            "UPDATE_STRICT_MANIFEST",
-
-          status:
-            "WARNING",
-
-          severity:
-            "MEDIUM",
-
-          errorType:
-            "NO_PERMISSION",
-
-          message,
-        });
-
-        return;
-      }
-
-      const timer =
-        startSystemTimer();
-
-      try {
-        await setDoc(
-          doc(
-            db,
-            "flights",
-            flightId
-          ),
-          {
-            strictManifest:
-              Boolean(
-                nextValue
-              ),
-
-            strictManifestUpdatedAt:
-              serverTimestamp(),
-
-            strictManifestUpdatedBy:
-              operationalActor,
-          },
-          {
-            merge:
-              true,
-          }
-        );
-
-        setStrictManifest(
-          Boolean(
-            nextValue
-          )
-        );
-
-        setManifestMsg(
-          `Strict Manifest set to ${
-            nextValue
-              ? "ON"
-              : "OFF"
-          } \u2705`
-        );
-
-        await logSystemSuccess({
-          module:
-            "GATE",
-
-          action:
-            "UPDATE_STRICT_MANIFEST",
-
-          durationMs:
-            timer.elapsed(),
-        });
-
-        setTimeout(
-          () =>
-            setManifestMsg(
-              ""
-            ),
-          2000
-        );
-      } catch (
-        error
-      ) {
-        console.error(
-          error
-        );
-
-        const message =
-          "Could not update Strict Manifest (check rules).";
-
-        setManifestErr(
-          message
-        );
-
-        await logGateIncident({
-          action:
-            "UPDATE_STRICT_MANIFEST",
-
-          status:
-            "ERROR",
-
-          severity:
-            "HIGH",
-
-          errorType:
-            "FIRESTORE_WRITE",
-
-          errorCode:
-            getErrorCode(
-              error
-            ),
-
-          message:
-            getErrorMessage(
-              error,
-              message
-            ),
-
-          durationMs:
-            timer.elapsed(),
-
-          metadata: {
-            requestedValue:
-              Boolean(
-                nextValue
-              ),
-          },
-        });
-      }
-    };
-
-  /* =========================
-     MANIFEST PREVIEW
-  ========================= */
-
-  const previewFromText =
-    (
-      text
-    ) => {
-      setManifestMsg(
-        ""
-      );
-
-      setManifestErr(
-        ""
-      );
-
-      const tags =
-        extractBagTagsFromText(
-          text,
-          {
-            exactLen:
-              10,
-          }
-        );
-
-      setManifestTagsPreview(
-        tags
-      );
-
-      if (
-        tags.length ===
-        0
-      ) {
-        setManifestErr(
-          "No 10-digit bag tag numbers found. If this is a scanned PDF, use OCR upload."
-        );
-
-        return;
-      }
-
-      setManifestMsg(
-        `Preview: found ${tags.length} bag tags (ONLY 10 digits).`
-      );
-    };
-
-  const removeFromPreview =
-    (
-      tag
-    ) => {
-      setManifestTagsPreview(
-        (
-          previous
-        ) =>
-          previous.filter(
-            (
-              item
-            ) =>
-              item !==
-              tag
-          )
-      );
-    };
-
-  /* =========================
-     FILE / PDF
-  ========================= */
-
-  const handleFilePick =
-    async (
-      file
-    ) => {
-      setManifestMsg(
-        ""
-      );
-
-      setManifestErr(
-        ""
-      );
-
-      const timer =
-        startSystemTimer();
-
-      try {
-        const isPdf =
-          file.type ===
-            "application/pdf" ||
-          file.name
-            .toLowerCase()
-            .endsWith(
-              ".pdf"
-            );
-
-        let text =
-          "";
-
-        if (
-          isPdf
-        ) {
-          setManifestMsg(
-            "Reading PDF (local)..."
-          );
-
-          text =
-            await readPdfAsText(
-              file
-            );
-        } else {
-          setManifestMsg(
-            "Reading file..."
-          );
-
-          text =
-            await readFileAsText(
-              file
-            );
-        }
-
-        setManifestText(
-          text
-        );
-
-        previewFromText(
-          text
-        );
-
-        const found =
-          extractBagTagsFromText(
-            text,
-            {
-              exactLen:
-                10,
-            }
-          ).length;
-
-        if (
-          isPdf &&
-          found === 0
-        ) {
-          setManifestMsg(
-            "No 10-digit tags found locally. Uploading PDF for OCR..."
-          );
-
-          const uploaded =
-            await uploadPdfForOcr({
-              file,
-              flightId,
-              user,
-            });
-
-          setManifestMsg(
-            `PDF uploaded for OCR \u2705\n\nPath: ${uploaded.path}\n\nCloud OCR will import tags automatically.`
-          );
-        }
-
-        await logSystemSuccess({
-          module:
-            "GATE",
-
-          action:
-            isPdf
-              ? "READ_MANIFEST_PDF"
-              : "READ_MANIFEST_FILE",
-
-          durationMs:
-            timer.elapsed(),
-        });
-      } catch (
-        error
-      ) {
-        console.error(
-          error
-        );
-
-        const message =
-          "Could not read file. If PDF is scanned, OCR upload is required.";
-
-        setManifestErr(
-          message
-        );
-
-        await logGateIncident({
-          action:
-            "READ_MANIFEST_FILE",
-
-          status:
-            "ERROR",
-
-          severity:
-            "MEDIUM",
-
-          errorType:
-            "MANIFEST_FILE_READ",
-
-          errorCode:
-            getErrorCode(
-              error
-            ),
-
-          message:
-            getErrorMessage(
-              error,
-              message
-            ),
-
-          durationMs:
-            timer.elapsed(),
-
-          metadata: {
-            fileName:
-              file?.name ||
-              null,
-
-            fileType:
-              file?.type ||
-              null,
-          },
-        });
-      }
-    };
-
-  /* =========================
-     IMPORT MANIFEST
-  ========================= */
-
-  const importManifest =
-    async () => {
-      setManifestMsg(
-        ""
-      );
-
-      setManifestErr(
-        ""
-      );
-
-      if (
-        !canEdit
-      ) {
-        const message =
-          "You don't have permission to import manifest.";
-
-        setManifestErr(
-          message
-        );
-
-        await logGateIncident({
-          action:
-            "IMPORT_MANIFEST",
-
-          status:
-            "WARNING",
-
-          severity:
-            "MEDIUM",
-
-          errorType:
-            "NO_PERMISSION",
-
-          message,
-        });
-
-        return;
-      }
-
-      const tags =
-        manifestTagsPreview;
-
-      if (
-        !tags ||
-        tags.length ===
-          0
-      ) {
-        const message =
-          "Nothing to import. Preview first.";
-
-        setManifestErr(
-          message
-        );
-
-        await logGateIncident({
-          action:
-            "IMPORT_MANIFEST",
-
-          status:
-            "WARNING",
-
-          severity:
-            "LOW",
-
-          errorType:
-            "EMPTY_MANIFEST",
-
-          message,
-        });
-
-        return;
-      }
-
-      const timer =
-        startSystemTimer();
-
-      try {
-        setImporting(
-          true
-        );
-
-        const chunkSize =
-          450;
-
-        let imported =
-          0;
-
-        for (
-          let index = 0;
-          index <
-          tags.length;
-          index +=
-            chunkSize
-        ) {
-          const chunk =
-            tags.slice(
-              index,
-              index +
-                chunkSize
-            );
-
-          const batch =
-            writeBatch(
-              db
-            );
-
-          for (
-            const tag of
-              chunk
-          ) {
-            if (
-              !isValidTag10(
-                tag
-              )
-            ) {
-              continue;
-            }
-
-            const tagRef =
-              doc(
-                db,
-                "flights",
-                flightId,
-                "allowedBagTags",
-                tag
-              );
-
-            batch.set(
-              tagRef,
-              {
-                tag,
-
-                importedAt:
-                  serverTimestamp(),
-
-                importedBy:
-                  operationalActor,
-
-                source:
-                  "import",
-              }
-            );
-
-            imported +=
-              1;
-          }
-
-          await batch.commit();
-        }
-
-        await setDoc(
-          doc(
-            db,
-            "flights",
-            flightId
-          ),
-          {
-            strictManifest:
-              true,
-
-            strictManifestUpdatedAt:
-              serverTimestamp(),
-
-            strictManifestUpdatedBy:
-              operationalActor,
-
-            manifestImportedAt:
-              serverTimestamp(),
-
-            manifestImportedBy:
-              operationalActor,
-          },
-          {
-            merge:
-              true,
-          }
-        );
-
-        setStrictManifest(
-          true
-        );
-
-        setManifestMsg(
-          `Imported ${imported} bag tags \u2705 Strict Manifest ON`
-        );
-
-        await logSystemSuccess({
-          module:
-            "GATE",
-
-          action:
-            "IMPORT_MANIFEST",
-
-          durationMs:
-            timer.elapsed(),
-        });
-
-        setTimeout(
-          () =>
-            setManifestMsg(
-              ""
-            ),
-          2500
-        );
-      } catch (
-        error
-      ) {
-        console.error(
-          error
-        );
-
-        const message =
-          "Import failed. Check Firestore rules and try again.";
-
-        setManifestErr(
-          message
-        );
-
-        await logGateIncident({
-          action:
-            "IMPORT_MANIFEST",
-
-          status:
-            "ERROR",
-
-          severity:
-            "HIGH",
-
-          errorType:
-            "MANIFEST_IMPORT_FAILURE",
-
-          errorCode:
-            getErrorCode(
-              error
-            ),
-
-          message:
-            getErrorMessage(
-              error,
-              message
-            ),
-
-          durationMs:
-            timer.elapsed(),
-
-          metadata: {
-            previewCount:
-              tags.length,
-          },
-        });
-      } finally {
-        setImporting(
-          false
-        );
-      }
-    };
-
-  /* =========================
-     SCAN TAG INTO MANIFEST
-  ========================= */
-
-  const saveScannedTagToManifest =
-    async (
-      raw
-    ) => {
-      setScanMsg(
-        ""
-      );
-
-      setScanErr(
-        ""
-      );
-
-      if (
-        !canEdit
-      ) {
-        const message =
-          "You don't have permission to scan/import manifest tags.";
-
-        setScanErr(
-          message
-        );
-
-        await logGateIncident({
-          action:
-            "MANIFEST_TAG_SCAN",
-
-          status:
-            "WARNING",
-
-          severity:
-            "MEDIUM",
-
-          errorType:
-            "NO_PERMISSION",
-
-          message,
-        });
-
-        return;
-      }
-
-      const cleaned =
-        onlyDigits(
-          cleanTagValue(
-            raw
-          )
-        );
-
-      if (
-        !cleaned
-      ) {
-        return;
-      }
-
-      if (
-        !isValidTag10(
-          cleaned
-        )
-      ) {
-        const message =
-          "Invalid bag tag. Must be exactly 10 digits.";
-
-        setScanErr(
-          message
-        );
-
-        await logGateIncident({
-          action:
-            "MANIFEST_TAG_SCAN",
-
-          status:
-            "WARNING",
-
-          severity:
-            "LOW",
-
-          errorType:
-            "INVALID_TAG",
-
-          message,
-
-          tag:
-            cleaned,
-
-          metadata: {
-            receivedLength:
-              cleaned.length,
-
-            requiredLength:
-              10,
-          },
-        });
-
-        return;
-      }
-
-      const timer =
-        startSystemTimer();
-
-      try {
-        setSavingScan(
-          true
-        );
-
-        await ensureStatusReceiving();
-
-        const tagRef =
-          doc(
-            db,
-            "flights",
-            flightId,
-            "allowedBagTags",
-            cleaned
-          );
-
-        await setDoc(
-          tagRef,
-          {
-            tag:
-              cleaned,
-
-            importedAt:
-              serverTimestamp(),
-
-            importedBy:
-              operationalActor,
-
-            source:
-              "scan",
-          },
-          {
-            merge:
-              true,
-          }
-        );
-
-        await setDoc(
-          doc(
-            db,
-            "flights",
-            flightId
-          ),
-          {
-            strictManifest:
-              true,
-
-            strictManifestUpdatedAt:
-              serverTimestamp(),
-
-            strictManifestUpdatedBy:
-              operationalActor,
-          },
-          {
-            merge:
-              true,
-          }
-        );
-
-        setStrictManifest(
-          true
-        );
-
-        setScanMsg(
-          `Saved \u2705 ${cleaned}`
-        );
-
-        setScanInput(
-          ""
-        );
-
-        await logSystemSuccess({
-          module:
-            "GATE",
-
-          action:
-            "MANIFEST_TAG_SCAN",
-
-          durationMs:
-            timer.elapsed(),
-        });
-
-        scanRef.current
-          ?.focus();
-      } catch (
-        error
-      ) {
-        console.error(
-          error
-        );
-
-        const message =
-          "Could not save scanned tag. Check rules/connection.";
-
-        setScanErr(
-          message
-        );
-
-        await logGateIncident({
-          action:
-            "MANIFEST_TAG_SCAN",
-
-          status:
-            "ERROR",
-
-          severity:
-            "HIGH",
-
-          errorType:
-            "FIRESTORE_WRITE",
-
-          errorCode:
-            getErrorCode(
-              error
-            ),
-
-          message:
-            getErrorMessage(
-              error,
-              message
-            ),
-
-          tag:
-            cleaned,
-
-          durationMs:
-            timer.elapsed(),
-        });
-      } finally {
-        setSavingScan(
-          false
-        );
-      }
-    };
-
-  /* =========================
-     DELETE MANIFEST TAG
-  ========================= */
-
-  const deleteAllowedTag =
-    async (
-      tag
-    ) => {
-      if (
-        !canEdit
-      ) {
-        return;
-      }
-
-      const id =
-        String(
-          tag ||
-            ""
-        ).trim();
-
-      if (!id) {
-        return;
-      }
-
-      const confirmed =
-        window.confirm(
-          `Delete this manifest tag?\n\n${id}\n\nThis cannot be undone.`
-        );
-
-      if (
-        !confirmed
-      ) {
-        return;
-      }
-
-      const timer =
-        startSystemTimer();
-
-      try {
-        setDeletingTag(
-          id
-        );
-
-        await deleteDoc(
-          doc(
-            db,
-            "flights",
-            flightId,
-            "allowedBagTags",
-            id
-          )
-        );
-
-        await logSystemSuccess({
-          module:
-            "GATE",
-
-          action:
-            "DELETE_MANIFEST_TAG",
-
-          durationMs:
-            timer.elapsed(),
-        });
-      } catch (
-        error
-      ) {
-        console.error(
-          error
-        );
-
-        window.alert(
-          "Failed to delete tag. Check Firestore rules."
-        );
-
-        await logGateIncident({
-          action:
-            "DELETE_MANIFEST_TAG",
-
-          status:
-            "ERROR",
-
-          severity:
-            "MEDIUM",
-
-          errorType:
-            "FIRESTORE_DELETE",
-
-          errorCode:
-            getErrorCode(
-              error
-            ),
-
-          message:
-            getErrorMessage(
-              error,
-              "Failed to delete manifest tag."
-            ),
-
-          tag:
-            id,
-
-          durationMs:
-            timer.elapsed(),
-        });
-      } finally {
-        setDeletingTag(
-          ""
-        );
-      }
-    };
-
-  /* =========================
      GATE BAG HELPERS
   ========================= */
 
@@ -5167,7 +3860,16 @@ export default function GateControllerPage({
         return false;
       }
 
-      await setDoc(
+    await runTransaction(db, async tx => {
+      const flightRef = doc(db, "flights", flightId);
+      const state = (await tx.get(flightRef)).data();
+      if (!state || state.aircraftLoadingCompleted || normalizeStatus(state.status) === "LOADED")
+        throw new Error("Flight loading is complete.");
+      if ((await tx.get(currentScanRef)).exists()) throw new Error("Duplicate Gate tag.");
+      const allowed = await tx.get(doc(flightRef, "allowedBagTags", tag));
+      const gate = state.gateLastMinuteTags ??
+        (await getDocsFromServer(collection(flightRef, "gateBagScans"))).docs.map(d => d.id);
+      tx.set(
         currentScanRef,
         {
           tag,
@@ -5208,7 +3910,7 @@ export default function GateControllerPage({
         }
       );
 
-      await setDoc(
+      tx.set(
         doc(
           db,
           "bagTags",
@@ -5284,6 +3986,25 @@ export default function GateControllerPage({
             true,
         }
       );
+
+      if (!allowed.exists()) tx.set(
+        doc(db, "flights", flightId, "allowedBagTags", tag),
+        {
+          tag,
+          source: "GATE_LAST_MINUTE",
+          importedAt: serverTimestamp(),
+          importedBy: operationalActor,
+          gateLastMinute: true,
+        },
+        { merge: true }
+      );
+
+      tx.update(flightRef, {
+        ...manifestFields(state.counterReceivingClosed ? state.counterClosedTags : null, [...gate, tag]),
+        lastGateLastMinuteAt: serverTimestamp(),
+        lastGateLastMinuteBy: operationalActor,
+      });
+    });
 
       await saveGateBagTrackingEvent(
         tag
@@ -5775,62 +4496,26 @@ export default function GateControllerPage({
           ""
         );
 
-        await deleteDoc(
-          doc(
-            db,
-            "flights",
-            flightId,
-            "gateBagScans",
-            tag
-          )
+      await runTransaction(db, async tx => {
+        const flightRef = doc(db, "flights", flightId);
+        const state = (await tx.get(flightRef)).data();
+        if (!state || state.aircraftLoadingCompleted || normalizeStatus(state.status) === "LOADED")
+          throw new Error("Flight loading is complete.");
+        const [aircraft, counter, bagroom, allowed] = await Promise.all(
+          ["aircraftScans", "counterScans", "bagroomScans", "allowedBagTags"]
+            .map(name => tx.get(doc(flightRef, name, tag)))
         );
-
-        const aircraftSnap =
-          await getDoc(
-            doc(
-              db,
-              "flights",
-              flightId,
-              "aircraftScans",
-              tag
-            )
-          );
-
-        const counterSnap =
-          await getDoc(
-            doc(
-              db,
-              "flights",
-              flightId,
-              "counterScans",
-              tag
-            )
-          );
-
-        const bagroomSnap =
-          await getDoc(
-            doc(
-              db,
-              "flights",
-              flightId,
-              "bagroomScans",
-              tag
-            )
-          );
-
-        if (
-          !aircraftSnap.exists() &&
-          !counterSnap.exists() &&
-          !bagroomSnap.exists()
-        ) {
-          await deleteDoc(
-            doc(
-              db,
-              "bagTags",
-              tag
-            )
-          );
+        if (aircraft.exists() || bagroom.exists()) throw new Error("Resolve downstream scans first.");
+        const gate = state.gateLastMinuteTags ??
+          (await getDocsFromServer(collection(flightRef, "gateBagScans"))).docs.map(d => d.id);
+        tx.delete(doc(flightRef, "gateBagScans", tag));
+        if (!counter.exists() && !state.counterClosedTags?.includes(tag)) {
+          if (allowed.data()?.source === "GATE_LAST_MINUTE") tx.delete(allowed.ref);
+          tx.delete(doc(db, "bagTags", tag));
         }
+        tx.update(flightRef, manifestFields(state.counterReceivingClosed ? state.counterClosedTags : null,
+          gate.filter(value => value !== tag)));
+      });
 
         setGateBagMsg(
           `Gate bag deleted \u2705 ${tag}`
@@ -5896,86 +4581,6 @@ export default function GateControllerPage({
         );
       }
     };
-
-  /* =========================
-     MANIFEST AUTO SCAN
-  ========================= */
-
-  const onScanKeyDown =
-    (
-      event
-    ) => {
-      if (
-        event.key ===
-        "Enter"
-      ) {
-        event.preventDefault();
-
-        saveScannedTagToManifest(
-          scanInput
-        );
-      }
-    };
-
-  useEffect(() => {
-    if (
-      !canEdit
-    ) {
-      return undefined;
-    }
-
-    const raw =
-      scanInput;
-
-    if (!raw) {
-      return undefined;
-    }
-
-    if (
-      debounceRef.current
-    ) {
-      clearTimeout(
-        debounceRef.current
-      );
-    }
-
-    debounceRef.current =
-      setTimeout(
-        () => {
-          const cleaned =
-            onlyDigits(
-              cleanTagValue(
-                raw
-              )
-            );
-
-          if (
-            isValidTag10(
-              cleaned
-            )
-          ) {
-            saveScannedTagToManifest(
-              cleaned
-            );
-          }
-        },
-        200
-      );
-
-    return () => {
-      if (
-        debounceRef.current
-      ) {
-        clearTimeout(
-          debounceRef.current
-        );
-      }
-    };
-
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    scanInput,
-  ]);
 
   const title =
     "Gate Controller";
@@ -6561,7 +5166,7 @@ export default function GateControllerPage({
                     "#5b21b6",
                 }}
               >
-                Gate Bag Tag Scan
+            Last Minute Tags · Gate Bag Scan
               </h3>
 
               <p
@@ -8016,7 +6621,7 @@ export default function GateControllerPage({
                       "#6b7280",
                   }}
                 >
-                  No manifest tags uploaded yet.
+              No tags received from Counter or Gate yet.
                 </p>
               ) : (
                 <div
@@ -8039,10 +6644,6 @@ export default function GateControllerPage({
                         row.tag ||
                         row.id;
 
-                      const busy =
-                        deletingTag ===
-                        tag;
-
                       return (
                         <span
                           key={
@@ -8054,41 +6655,6 @@ export default function GateControllerPage({
                         >
                           {tag}
 
-                          {canEdit && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                deleteAllowedTag(
-                                  tag
-                                )
-                              }
-                              disabled={
-                                busy
-                              }
-                              style={{
-                                border:
-                                  "none",
-
-                                background:
-                                  "transparent",
-
-                                cursor:
-                                  busy
-                                    ? "not-allowed"
-                                    : "pointer",
-
-                                fontWeight:
-                                  900,
-
-                                color:
-                                  "#b91c1c",
-                              }}
-                            >
-                              {busy
-                                ? "…"
-                                : "\u2715"}
-                            </button>
-                          )}
                         </span>
                       );
                     }
@@ -8358,323 +6924,11 @@ export default function GateControllerPage({
           )}
         </section>
 
-        {/* MANIFEST IMPORT */}
-
-        <section
-          style={{
-            border:
-              "1px solid #e5e7eb",
-
-            borderRadius:
-              12,
-
-            padding:
-              12,
-          }}
-        >
-          <h3
-            style={{
-              margin:
-                0,
-            }}
-          >
-            Flight Bag Tag Manifest (Import)
-          </h3>
-
-          <div
-            style={{
-              marginTop:
-                12,
-
-              display:
-                "flex",
-
-              gap:
-                10,
-
-              flexWrap:
-                "wrap",
-
-              alignItems:
-                "center",
-            }}
-          >
-            <input
-              type="file"
-              accept=".csv,.txt,.pdf,text/csv,text/plain,application/pdf"
-              disabled={
-                !canEdit
-              }
-              onChange={(
-                event
-              ) => {
-                const file =
-                  event.target
-                    .files?.[
-                    0
-                  ];
-
-                if (
-                  file
-                ) {
-                  handleFilePick(
-                    file
-                  );
-                }
-              }}
-            />
-
-            <button
-              type="button"
-              disabled={
-                !canEdit
-              }
-              onClick={() =>
-                updateStrictManifest(
-                  !strictManifest
-                )
-              }
-              style={btnStatus(
-                canEdit
-              )}
-            >
-              Strict Manifest:{" "}
-              {strictManifest
-                ? "ON"
-                : "OFF"}
-            </button>
-          </div>
-
-          <textarea
-            value={
-              manifestText
-            }
-            onChange={(
-              event
-            ) =>
-              setManifestText(
-                event
-                  .target
-                  .value
-              )
-            }
-            disabled={
-              !canEdit
-            }
-            rows={6}
-            placeholder="Paste manifest text here..."
-            style={{
-              marginTop:
-                12,
-
-              width:
-                "100%",
-
-              boxSizing:
-                "border-box",
-
-              padding:
-                "10px 12px",
-
-              borderRadius:
-                12,
-
-              border:
-                "1px solid #d1d5db",
-
-              background:
-                canEdit
-                  ? "white"
-                  : "#f3f4f6",
-            }}
-          />
-
-          <div
-            style={{
-              marginTop:
-                12,
-
-              display:
-                "flex",
-
-              gap:
-                10,
-
-              justifyContent:
-                "flex-end",
-
-              flexWrap:
-                "wrap",
-            }}
-          >
-            <button
-              type="button"
-              onClick={() =>
-                previewFromText(
-                  manifestText
-                )
-              }
-              disabled={
-                !canEdit
-              }
-              style={btnStatus(
-                canEdit
-              )}
-            >
-              Preview Tags
-            </button>
-
-            <button
-              type="button"
-              onClick={
-                importManifest
-              }
-              disabled={
-                !canEdit ||
-                importing ||
-                manifestTagsPreview.length ===
-                  0
-              }
-              style={{
-                padding:
-                  "8px 12px",
-
-                borderRadius:
-                  12,
-
-                border:
-                  "1px solid #1d4ed8",
-
-                background:
-                  !canEdit ||
-                  importing ||
-                  manifestTagsPreview.length ===
-                    0
-                    ? "#93c5fd"
-                    : "#2563eb",
-
-                color:
-                  "white",
-
-                fontWeight:
-                  800,
-
-                cursor:
-                  !canEdit ||
-                  importing ||
-                  manifestTagsPreview.length ===
-                    0
-                    ? "not-allowed"
-                    : "pointer",
-              }}
-            >
-              {importing
-                ? "Importing..."
-                : "Import to Flight"}
-            </button>
-          </div>
-
-          {manifestTagsPreview.length >
-            0 && (
-            <div
-              style={{
-                marginTop:
-                  12,
-
-                display:
-                  "flex",
-
-                flexWrap:
-                  "wrap",
-
-                gap:
-                  6,
-
-                maxHeight:
-                  180,
-
-                overflow:
-                  "auto",
-              }}
-            >
-              {manifestTagsPreview.map(
-                (
-                  tag
-                ) => (
-                  <span
-                    key={
-                      tag
-                    }
-                    style={
-                      tagPill
-                    }
-                  >
-                    {tag}
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        removeFromPreview(
-                          tag
-                        )
-                      }
-                      disabled={
-                        !canEdit
-                      }
-                      style={{
-                        border:
-                          "none",
-
-                        background:
-                          "transparent",
-
-                        color:
-                          "#b91c1c",
-
-                        cursor:
-                          canEdit
-                            ? "pointer"
-                            : "not-allowed",
-
-                        fontWeight:
-                          900,
-                      }}
-                    >
-                      \u2715
-                    </button>
-                  </span>
-                )
-              )}
-            </div>
-          )}
-
-          {manifestMsg && (
-            <p
-              style={{
-                color:
-                  "#16a34a",
-
-                whiteSpace:
-                  "pre-wrap",
-              }}
-            >
-              {manifestMsg}
-            </p>
-          )}
-
-          {manifestErr && (
-            <p
-              style={{
-                color:
-                  "#b91c1c",
-
-                whiteSpace:
-                  "pre-wrap",
-              }}
-            >
-              {manifestErr}
-            </p>
-          )}
+        <section aria-live="polite">
+          <strong>Operational manifest</strong>
+          <p>Counter {flight?.counterReceivingClosed ? "closed" : "open"} · Expected {flight?.operationalExpectedBagCount ?? "pending Counter close"}</p>
+          {manifestMsg && <p>{manifestMsg}</p>}
+          {manifestErr && <p role="alert">{manifestErr}</p>}
         </section>
       </div>
 

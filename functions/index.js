@@ -1,5 +1,6 @@
 const functions = require('firebase-functions/v1');
 const admin = require('firebase-admin');
+const vision = require('@google-cloud/vision');
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -7,6 +8,7 @@ if (!admin.apps.length) {
 
 const db = admin.firestore();
 const storage = admin.storage();
+const visionClient = new vision.ImageAnnotatorClient();
 const REGION = 'us-east4';
 
 function normalizeRole(value) {
@@ -31,6 +33,40 @@ function assertManager(data) {
   }
 
   return role;
+}
+
+function assertBingoOperator(data) {
+  const role = normalizeRole(data && data.userRole);
+  const allowed = [
+    'station_manager',
+    'duty_manager',
+    'duty_managers',
+    'supervisor',
+    'gate_controller',
+    'agent',
+  ];
+
+  if (!allowed.includes(role)) {
+    throw new functions.https.HttpsError(
+      'permission-denied',
+      'Your role is not allowed to analyze a Bingo Sheet.'
+    );
+  }
+
+  return role;
+}
+
+function extractTenDigitTags(text) {
+  const source = String(text || '');
+  const candidates = source.match(/(?<!\d)\d(?:[ \t-]*\d){9}(?!\d)/g) || [];
+
+  return Array.from(
+    new Set(
+      candidates
+        .map((value) => value.replace(/\D/g, ''))
+        .filter((value) => /^\d{10}$/.test(value))
+    )
+  );
 }
 
 function buildActor(data) {
@@ -382,3 +418,85 @@ exports.deleteLoadedFlightsByMonth = functions
         }
       }
     );
+
+
+exports.analyzeBingoSheet = functions
+  .region(REGION)
+  .runWith({ timeoutSeconds: 90, memory: '1GB' })
+  .https.onCall(async (data) => {
+    assertBingoOperator(data);
+
+    const storagePath = String((data && data.storagePath) || '').trim();
+    const flightId = String((data && data.flightId) || '').trim();
+
+    if (!storagePath || !flightId) {
+      throw new functions.https.HttpsError(
+        'invalid-argument',
+        'storagePath and flightId are required.'
+      );
+    }
+
+    if (flightId.includes("/") || !storagePath.startsWith(`flights/${flightId}/bingoSheets/`) || storagePath.split("/").length !== 4) {
+      throw new functions.https.HttpsError(
+        'permission-denied',
+        'The Bingo Sheet image does not belong to this flight.'
+      );
+    }
+
+    try {
+      const bucket = storage.bucket();
+      const file = bucket.file(storagePath);
+      const [exists] = await file.exists();
+
+      if (!exists) {
+        throw new functions.https.HttpsError(
+          'not-found',
+          'Bingo Sheet image was not found.'
+        );
+      }
+
+      const [metadata] = await file.getMetadata();
+      if (!String(metadata.contentType || '').startsWith('image/') ||
+          metadata.metadata?.flightId !== flightId || metadata.metadata?.source !== 'COUNTER_CLOSE_BINGO' ||
+          Number(metadata.size) > 20 * 1024 * 1024) {
+        throw new functions.https.HttpsError('invalid-argument', 'Select a Bingo Sheet photo up to 20 MB.');
+      }
+      const [buffer] = await file.download();
+
+      const [result] = await visionClient.documentTextDetection({
+        image: { content: buffer },
+      });
+
+      const text =
+        (result &&
+          result.fullTextAnnotation &&
+          result.fullTextAnnotation.text) ||
+        (result &&
+          result.textAnnotations &&
+          result.textAnnotations[0] &&
+          result.textAnnotations[0].description) ||
+        '';
+
+      const tags = extractTenDigitTags(text);
+
+      return {
+        ok: true,
+        flightId,
+        storagePath,
+        tagCount: tags.length,
+        tags,
+      };
+    } catch (error) {
+      console.error('analyzeBingoSheet failed:', error);
+
+      if (error instanceof functions.https.HttpsError) {
+        throw error;
+      }
+
+      throw new functions.https.HttpsError(
+        'internal',
+        (error && error.message) ||
+          'Unable to analyze Bingo Sheet image.'
+      );
+    }
+  });

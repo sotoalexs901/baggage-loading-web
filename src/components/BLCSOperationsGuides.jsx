@@ -43,12 +43,12 @@ const GUIDE_TEXT = {
         {
           title: "3. Monitor Counter Scan",
           body:
-            "Counter creates the initial baggage record for checked bags, Gate Checks and Oversize items. Review unexpected duplicates, wrong-flight warnings and tags that do not belong to the active flight. A bag should not be accepted into the operation when BLCS identifies it as belonging to another active flight.",
+            "Counter creates the initial baggage record for checked bags, Gate Checks and Oversize items. Review unexpected duplicates, wrong-flight warnings and tags that do not belong to the active flight. A bag should not be accepted into the operation when BLCS identifies it as belonging to another active flight. Before confirming Close Flight Bags Receiving, verify the flight and photo. Review all differences. Retain every Counter scan. Only a Supervisor, Duty Manager or Station Manager can reopen Counter with a recorded reason. Repeat the photo review after reopening.",
         },
         {
           title: "4. Monitor Gate Controller",
           body:
-            "Use Gate Controller for gate-related baggage, manifest/totals and boarding-gate exceptions. Verify that gate activity belongs to the correct flight and investigate discrepancies before the flight progresses.",
+            "Use Gate Controller for gate-related baggage, manifest/totals and boarding-gate exceptions. Verify that gate activity belongs to the correct flight and investigate discrepancies before the flight progresses. Gate may add Last Minute Tags before or after Counter closes until loading is complete. Each unique tag counts once. The regular flight no longer needs a Gate manifest PDF.",
         },
         {
           title: "5. Monitor Bagroom / receiving locations",
@@ -58,7 +58,7 @@ const GUIDE_TEXT = {
         {
           title: "6. Monitor Aircraft / Ramp loading",
           body:
-            "Confirm the bag is physically at the aircraft before the Aircraft/Ramp action is completed. Review aircraft totals, loading progress and any offload or correction before the flight is finalized.",
+            "Confirm the bag is physically at the aircraft before the Aircraft/Ramp action is completed. Review aircraft totals, loading progress and any offload or correction before the flight is finalized. Compare Operational Expected Total with the loaded tags. Check each missing tag’s last recorded location and confirm the physical handoff. Resolve unexpected tags even if totals match.",
         },
         {
           title: "7. Use Baggage Tracking for exceptions",
@@ -104,12 +104,12 @@ const GUIDE_TEXT = {
         {
           title: "2. COUNTER - Create the initial baggage record",
           body:
-            "Scan the Bag Tag and select the correct bag type when required: Checked Bag, Gate Check or Oversize. Confirm BLCS does not show a wrong-flight or duplicate warning before accepting the bag.",
+            "Scan the Bag Tag and select the correct bag type when required: Checked Bag, Gate Check or Oversize. Confirm BLCS does not show a wrong-flight or duplicate warning before accepting the bag. Open Close Flight Bags Receiving and take or select a clear Bingo Sheet photo. Review the detected tags. Select only verified additions. A tag absent from the photo stays in Counter. Retake an unreadable photo. Confirm closure to lock Counter.",
         },
         {
           title: "3. GATE - Record gate-related baggage correctly",
           body:
-            "Use Gate Controller only for baggage physically handled at the boarding gate or for the gate function you are assigned. Verify the Bag Tag and flight before confirming the action.",
+            "Use Gate Controller only for baggage physically handled at the boarding gate or for the gate function you are assigned. Verify the Bag Tag and flight before confirming the action. Use Last Minute Tags even after Counter closes. Scan each bag once and confirm it appears on the correct flight.",
         },
         {
           title: "4. BAGROOM - Confirm physical receipt",
@@ -119,7 +119,7 @@ const GUIDE_TEXT = {
         {
           title: "5. AIRCRAFT / RAMP - Confirm physical loading",
           body:
-            "Use Aircraft/Ramp only for bags physically received at the aircraft or loaded according to the page workflow. Never pre-scan bags that have not reached the aircraft.",
+            "Use Aircraft/Ramp only for bags physically received at the aircraft or loaded according to the page workflow. Never pre-scan bags that have not reached the aircraft. Check missing tags and their last recorded location. Report discrepancies before completion.",
         },
         {
           title: "6. Stop when BLCS shows a conflict",
@@ -331,12 +331,12 @@ const GUIDE_TEXT = {
         {
           title: "3. Monitorear Counter Scan",
           body:
-            "Counter crea el registro inicial de Checked Bags, Gate Checks y Oversize. Revisar duplicados, alertas de wrong flight y tags que pertenezcan a otro vuelo activo.",
+            "Counter crea el registro inicial de Checked Bags, Gate Checks y Oversize. Revisar duplicados, alertas de wrong flight y tags que pertenezcan a otro vuelo activo. Antes de confirmar Close Flight Bags Receiving, verifica el vuelo y la foto del Bingo Sheet. Revisa las diferencias y conserva todos los registros de Counter. Solo un Supervisor, Duty Manager o Station Manager puede reabrir Counter indicando el motivo. Repite la revisión al cerrar de nuevo.",
         },
         {
           title: "4. Monitorear Gate Controller",
           body:
-            "Usar Gate Controller para equipajes y funciones relacionadas con la puerta de embarque, manifest/totals y excepciones. Resolver discrepancias antes de continuar.",
+            "Usar Gate Controller para equipajes y funciones relacionadas con la puerta de embarque, manifest/totals y excepciones. Resolver discrepancias antes de continuar. Gate puede agregar Last Minute Tags antes y después del cierre de Counter hasta que finalice la carga. Cada tag único cuenta una sola vez. En vuelos regulares ya no se importa el PDF del manifiesto en Gate.",
         },
         {
           title: "5. Monitorear Bagroom y receiving locations",
@@ -346,7 +346,7 @@ const GUIDE_TEXT = {
         {
           title: "6. Monitorear Aircraft / Ramp",
           body:
-            "Confirmar que la pieza este fisicamente en aircraft/ramp antes de completar la accion. Revisar carga, totales, offloads y correcciones antes de finalizar.",
+            "Confirmar que la pieza este fisicamente en aircraft/ramp antes de completar la accion. Revisar carga, totales, offloads y correcciones antes de finalizar. Compara Operational Expected Total con los tags cargados. Revisa la última ubicación registrada de cada faltante y confirma la entrega física. Resuelve los tags inesperados aunque los totales coincidan.",
         },
         {
           title: "7. Usar Baggage Tracking para excepciones",
@@ -392,12 +392,12 @@ const GUIDE_TEXT = {
         {
           title: "2. COUNTER - Crear el registro inicial",
           body:
-            "Escanear el Bag Tag y seleccionar el tipo correcto cuando aplique: Checked Bag, Gate Check u Oversize. Verificar que BLCS no muestre wrong flight o duplicate.",
+            "Escanear el Bag Tag y seleccionar el tipo correcto cuando aplique: Checked Bag, Gate Check u Oversize. Verificar que BLCS no muestre wrong flight o duplicate. Abre Close Flight Bags Receiving y toma o selecciona una foto clara del Bingo Sheet. Marca solo los tags adicionales que hayas verificado. Los registros de Counter se conservan aunque no aparezcan en la foto. Si la foto es ilegible, repítela. Confirma el cierre para bloquear Counter.",
         },
         {
           title: "3. GATE - Registrar operaciones de Gate",
           body:
-            "Usar Gate Controller solamente para piezas fisicamente manejadas en Gate o para la funcion de Gate asignada. Confirmar Bag Tag y vuelo.",
+            "Usar Gate Controller solamente para piezas fisicamente manejadas en Gate o para la funcion de Gate asignada. Confirmar Bag Tag y vuelo. Usa Last Minute Tags incluso después del cierre de Counter. Escanea cada maleta una vez y verifica el vuelo.",
         },
         {
           title: "4. BAGROOM - Confirmar recibo fisico",
@@ -407,7 +407,7 @@ const GUIDE_TEXT = {
         {
           title: "5. AIRCRAFT / RAMP - Confirmar carga fisica",
           body:
-            "Usar Aircraft/Ramp solamente para equipajes que realmente llegaron al avion o fueron cargados segun el workflow. No hacer pre-scan.",
+            "Usar Aircraft/Ramp solamente para equipajes que realmente llegaron al avion o fueron cargados segun el workflow. No hacer pre-scan. Revisa los tags faltantes y su última ubicación. Reporta las diferencias antes de finalizar la carga.",
         },
         {
           title: "6. Detenerse ante una alerta",
