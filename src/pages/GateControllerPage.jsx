@@ -20,6 +20,7 @@ import {
   serverTimestamp,
   setDoc,
   writeBatch,
+  increment,
 } from "firebase/firestore";
 
 import {
@@ -5283,6 +5284,29 @@ export default function GateControllerPage({
           merge:
             true,
         }
+      );
+
+      await setDoc(
+        doc(db, "flights", flightId, "allowedBagTags", tag),
+        {
+          tag,
+          source: "GATE_LAST_MINUTE",
+          importedAt: serverTimestamp(),
+          importedBy: operationalActor,
+          gateLastMinute: true,
+        },
+        { merge: true }
+      );
+
+      await setDoc(
+        doc(db, "flights", flightId),
+        {
+          operationalExpectedBagCount: increment(1),
+          gateLastMinuteCount: increment(1),
+          lastGateLastMinuteAt: serverTimestamp(),
+          lastGateLastMinuteBy: operationalActor,
+        },
+        { merge: true }
       );
 
       await saveGateBagTrackingEvent(
