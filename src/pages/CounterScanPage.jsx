@@ -1,4 +1,4 @@
-// src/pages/CounterScanPage.jsx
+import { manifestFields } from "../utils/operationalManifest";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   collection,
@@ -7,8 +7,7 @@ import {
   getDoc,
   onSnapshot,
   serverTimestamp,
-  setDoc,
-  writeBatch,
+  setDoc, runTransaction, getDocsFromServer, increment,
 } from "firebase/firestore";
 
 import {
@@ -201,6 +200,13 @@ export default function CounterScanPage({
     });
   };
 
+  const reviewFlight = useRef(null);
+  useEffect(() => {
+    reviewFlight.current = flightId;
+    resetBingoReview();
+    setBingoAnalyzing(false);
+    return () => { reviewFlight.current = null; };
+  }, [flightId]);
   useEffect(() => {
     const onResize = () => {
       setIsMobile(window.innerWidth < MOBILE_BREAKPOINT);
@@ -561,7 +567,14 @@ export default function CounterScanPage({
       return false;
     }
 
-    await setDoc(ref, {
+    await runTransaction(db, async tx => {
+      const parent = doc(db, "flights", flightId);
+      const live = (await tx.get(parent)).data();
+      if (!live || live.counterReceivingClosed || normalizeStatus(live.status) === "LOADED")
+        throw new Error("Counter is locked.");
+      if ((await tx.get(ref)).exists()) throw new Error("Duplicate Counter scan.");
+      tx.update(parent, { counterScanRevision: increment(1) });
+      tx.set(ref, {
       tag,
       location: "counter",
       bagType: selectedBagType,
@@ -573,7 +586,7 @@ export default function CounterScanPage({
       scannedBy: operationalActor,
     });
 
-    await setDoc(
+      tx.set(
       doc(db, "bagTags", tag),
       {
         tag,
@@ -595,7 +608,7 @@ export default function CounterScanPage({
       },
       { merge: true }
     );
-
+    });
     await saveTrackingEvent(tag);
 
     return true;
@@ -611,6 +624,7 @@ export default function CounterScanPage({
       return;
     }
 
+    if (isCounterClosed) return setErr("Reopen Counter before changing scans.");
     if (isFlightLoaded) {
       setErr("This flight is already LOADED. Counter scans are locked.");
       return;
@@ -627,21 +641,17 @@ export default function CounterScanPage({
       setErr("");
       setMsg("");
 
-      await deleteDoc(
-        doc(db, "flights", flightId, "counterScans", tag)
-      );
-
-      const bagroomSnap = await getDoc(
-        doc(db, "flights", flightId, "bagroomScans", tag)
-      );
-
-      const aircraftSnap = await getDoc(
-        doc(db, "flights", flightId, "aircraftScans", tag)
-      );
-
-      if (!bagroomSnap.exists() && !aircraftSnap.exists()) {
-        await deleteDoc(doc(db, "bagTags", tag));
-      }
+      await runTransaction(db, async tx => {
+        const parent = doc(db, "flights", flightId);
+        const live = (await tx.get(parent)).data();
+        if (!live || live.counterReceivingClosed || normalizeStatus(live.status) === "LOADED")
+          throw new Error("Counter is locked.");
+        const downstream = await Promise.all(["gateBagScans","bagroomScans","aircraftScans"]
+          .map(name => tx.get(doc(parent, name, tag))));
+        tx.delete(doc(parent, "counterScans", tag));
+        tx.update(parent, { counterScanRevision: increment(1) });
+        if (!downstream.some(d => d.exists())) tx.delete(doc(db, "bagTags", tag));
+      });
 
       setMsg(`Counter scan deleted \u2705 ${tag}`);
     } catch (e) {
@@ -952,15 +962,13 @@ export default function CounterScanPage({
         )
       );
 
+      if (reviewFlight.current !== flightId) return;
       setBingoFile(file);
       setBingoStoragePath(path);
       setBingoImageUrl(imageUrl);
       setBingoDetectedTags(tags);
 
-      const additions = tags.filter(
-        (tag) => !counterTagSet.has(tag)
-      );
-      setSelectedBingoAdditions(additions);
+      setSelectedBingoAdditions([]);
 
       if (tags.length === 0) {
         setErr(
@@ -991,6 +999,7 @@ export default function CounterScanPage({
     );
   };
 
+  const additions = bingoMissingFromCounter.filter(tag => selectedBingoAdditions.includes(tag));
   const closeCounterReceiving = async () => {
     setErr("");
     setMsg("");
@@ -1013,7 +1022,7 @@ export default function CounterScanPage({
     }
 
     const ok = window.confirm(
-      `Close Flight Bags Receiving?\n\nCounter scans: ${rows.length}\nBingo detected: ${bingoDetectedTags.length}\nMatched: ${bingoMatchedTags.length}\nBingo additions selected: ${selectedBingoAdditions.length}\nCounter tags not seen on Bingo: ${counterNotOnBingo.length}\n\nCounter scanning will be locked after confirmation. Gate may still add Last Minute Tags.`
+      `Close Flight Bags Receiving?\n\nCounter scans: ${rows.length}\nBingo detected: ${bingoDetectedTags.length}\nMatched: ${bingoMatchedTags.length}\nBingo additions selected: ${additions.length}\nCounter tags not seen on Bingo: ${counterNotOnBingo.length}\n\nCounter scanning will be locked after confirmation. Gate may still add Last Minute Tags.`
     );
 
     if (!ok) return;
@@ -1022,16 +1031,16 @@ export default function CounterScanPage({
       setClosingCounter(true);
 
       const selectedAdditionSet =
-        new Set(selectedBingoAdditions);
+        new Set(additions);
 
       const operationalTags = Array.from(
         new Set([
           ...Array.from(counterTagSet),
-          ...selectedBingoAdditions,
+          ...additions,
         ])
       );
 
-      for (const tag of selectedBingoAdditions) {
+      for (const tag of additions) {
         const crossFlight = await validateOtherFlight(tag);
         if (!crossFlight.ok) {
           throw new Error(
@@ -1040,21 +1049,30 @@ export default function CounterScanPage({
         }
       }
 
-      const chunkSize = 350;
-
-      for (
-        let start = 0;
-        start < operationalTags.length;
-        start += chunkSize
-      ) {
-        const chunk = operationalTags.slice(
-          start,
-          start + chunkSize
+      const total = await runTransaction(db, async batch => {
+        const parent = doc(db, "flights", flightId);
+        const live = (await batch.get(parent)).data();
+        if (!live || live.counterReceivingClosed || normalizeStatus(live.status) === "LOADED")
+          throw new Error("Counter is already locked.");
+        const [counter, gate, previous] = await Promise.all(
+          ["counterScans", "gateBagScans", "allowedBagTags"]
+            .map(name => getDocsFromServer(collection(parent, name)))
         );
-
-        const batch = writeBatch(db);
-
-        for (const tag of chunk) {
+        if (counter.size !== counterTagSet.size || counter.docs.some(d => !counterTagSet.has(d.id)))
+          throw new Error("Counter scans changed. Check the match and confirm again.");
+        const fields = manifestFields(operationalTags, gate.docs.map(d => d.id));
+        const current = new Set(fields.operationalTags);
+        const existing = new Set(previous.docs.map(d => d.id));
+        for (const item of previous.docs) {
+          if (!current.has(item.id)) batch.delete(item.ref);
+        }
+        for (const tag of fields.operationalTags) {
+          if (!operationalTags.includes(tag)) {
+            if (!existing.has(tag)) batch.set(doc(parent, "allowedBagTags", tag), {
+              tag, source: "GATE_LAST_MINUTE", gateLastMinute: true, importedAt: serverTimestamp()
+            });
+            continue;
+          }
           const isBingoAddition =
             selectedAdditionSet.has(tag);
 
@@ -1108,7 +1126,7 @@ export default function CounterScanPage({
               { merge: true }
             );
 
-            batch.set(
+            if (!fields.gateLastMinuteTags.includes(tag)) batch.set(
               doc(db, "bagTags", tag),
               {
                 tag,
@@ -1135,10 +1153,7 @@ export default function CounterScanPage({
           }
         }
 
-        await batch.commit();
-      }
-
-      await setDoc(
+        batch.set(
         doc(db, "flights", flightId),
         {
           counterReceivingClosed: true,
@@ -1160,7 +1175,7 @@ export default function CounterScanPage({
           bingoMatchedCount:
             bingoMatchedTags.length,
           bingoAddedCount:
-            selectedBingoAdditions.length,
+            additions.length,
           bingoCounterNotDetectedCount:
             counterNotOnBingo.length,
           bingoDetectedTags:
@@ -1174,15 +1189,15 @@ export default function CounterScanPage({
             operationalActor,
           manifestSource:
             "COUNTER_CLOSE_PLUS_BINGO",
-          operationalExpectedBagCount:
-            operationalTags.length,
+          counterClosedTags: operationalTags,
+          ...fields,
           updatedAt: serverTimestamp(),
           updatedBy: operationalActor,
         },
         { merge: true }
       );
 
-      await setDoc(
+        batch.set(
         doc(
           db,
           "flights",
@@ -1194,17 +1209,17 @@ export default function CounterScanPage({
           type: "COUNTER_BAGS_RECEIVING_CLOSED",
           counterScanCount: rows.length,
           operationalManifestCount:
-            operationalTags.length,
+            fields.operationalExpectedBagCount,
           bingoDetectedCount:
             bingoDetectedTags.length,
           bingoMatchedCount:
             bingoMatchedTags.length,
           bingoAddedCount:
-            selectedBingoAdditions.length,
+            additions.length,
           bingoCounterNotDetectedCount:
             counterNotOnBingo.length,
           bingoAddedTags:
-            selectedBingoAdditions,
+            additions,
           bingoCounterNotDetectedTags:
             counterNotOnBingo,
           bingoSheetStoragePath:
@@ -1216,8 +1231,8 @@ export default function CounterScanPage({
         }
       );
 
-      for (const tag of selectedBingoAdditions) {
-        await setDoc(
+      for (const tag of additions) {
+        batch.set(
           doc(
             db,
             "bagTags",
@@ -1242,9 +1257,10 @@ export default function CounterScanPage({
           }
         );
       }
-
+        return fields.operationalExpectedBagCount;
+      });
       setMsg(
-        `Counter Bags Receiving CLOSED. Operational manifest: ${operationalTags.length} bag(s).`
+        `Counter closed. Operational expected total including Gate: ${total}.`
       );
     } catch (error) {
       console.error(
@@ -1282,10 +1298,17 @@ export default function CounterScanPage({
     try {
       setReopeningCounter(true);
 
-      await setDoc(
-        doc(db, "flights", flightId),
-        {
+      await runTransaction(db, async tx => {
+        const ref = doc(db, "flights", flightId);
+        const current = (await tx.get(ref)).data();
+        if (!current?.counterReceivingClosed || current.aircraftLoadingCompleted ||
+            normalizeStatus(current.status) === "LOADED") throw new Error("Cannot reopen this flight.");
+        tx.update(ref, {
           counterReceivingClosed: false,
+          counterClosedTags: null,
+          strictManifest: false,
+          operationalExpectedBagCount: null,
+          operationalTags: null,
           counterReceivingReopenedAt:
             serverTimestamp(),
           counterReceivingReopenedBy:
@@ -1294,11 +1317,8 @@ export default function CounterScanPage({
             String(reason).trim(),
           updatedAt: serverTimestamp(),
           updatedBy: operationalActor,
-        },
-        { merge: true }
-      );
-
-      await setDoc(
+        });
+        tx.set(
         doc(
           db,
           "flights",
@@ -1314,6 +1334,7 @@ export default function CounterScanPage({
           createdBy: operationalActor,
         }
       );
+      });
 
       resetBingoReview();
       setMsg("Counter Bags Receiving reopened.");
@@ -1498,7 +1519,40 @@ export default function CounterScanPage({
           margin: isMobile ? "10px 0" : "14px 0",
         }}
       />
-
+      {flight && !isFlightLoaded && (
+        <details key={flightId} style={{background:"#f0f7ff",padding:14,borderRadius:12,marginBottom:14}}>
+          <summary style={{cursor:"pointer",fontWeight:800,color:"#123863"}}>
+            {isCounterClosed ? "Counter closed · " + flight.operationalExpectedBagCount + " expected" : "Close Flight Bags Receiving · Bingo Sheet"}
+          </summary>
+          {isCounterClosed ? (
+            <div>
+              <p>Counter {flight.counterClosedCount} · Bingo additions {flight.bingoAddedCount} · Gate scans {flight.gateLastMinuteCount ?? 0}</p>
+              {canReopenCounter && <button disabled={reopeningCounter} onClick={reopenCounterReceiving}>Reopen Counter</button>}
+            </div>
+          ) : (
+            <fieldset disabled={closingCounter || bingoAnalyzing || loadingRows} style={{border:0,padding:0,minWidth:0}}>
+              <p>Take or select a clear photo of the complete Bingo Sheet for this flight.</p>
+              <input aria-label="Bingo Sheet photo" style={{maxWidth:"100%"}} ref={bingoInputRef} type="file" accept="image/*"
+                onChange={e => analyzeBingoPhoto(e.target.files?.[0])}/>
+              {bingoAnalyzing && <p role="status">Reading bag tags…</p>}
+              {bingoFile && <button onClick={resetBingoReview}>Retake</button>}
+              {bingoDetectedTags.length > 0 && <>
+                <p>Counter {rows.length} · Detected {bingoDetectedTags.length} · Matched {bingoMatchedTags.length}</p>
+                <p>Keep all Counter scans. Tags not detected in photo ({counterNotOnBingo.length})</p>
+                <div style={{overflowWrap:"anywhere"}}>{counterNotOnBingo.join(" · ") || "None"}</div>
+                <p>Check each additional tag against the sheet. Select only verified additions ({additions.length} of {bingoMissingFromCounter.length}).</p>
+                <div style={{maxHeight:230,overflowY:"auto"}}>
+                  {bingoMissingFromCounter.map(tag => <label key={tag} style={{display:"block",padding:10}}>
+                    <input type="checkbox" checked={additions.includes(tag)} onChange={() => toggleBingoAddition(tag)}/> {tag}
+                  </label>)}
+                </div>
+                <button style={{marginTop:12,padding:12,border:0,borderRadius:8,background:"#154672",color:"white",fontWeight:700}}
+                  onClick={closeCounterReceiving}>{closingCounter ? "Closing…" : "Close Flight Bags Receiving"}</button>
+              </>}
+            </fieldset>
+          )}
+        </details>
+      )}
       <div
         style={{
           display: "grid",
@@ -1883,7 +1937,7 @@ export default function CounterScanPage({
                       </span>
                     </div>
 
-                    {canDeleteScans && (
+                {canDeleteScans && !isCounterClosed && (
                       <button
                         onClick={() => deleteCounterScan(row)}
                         disabled={busy || isFlightLoaded}
@@ -1993,7 +2047,7 @@ export default function CounterScanPage({
                         </td>
 
                         <td style={{ ...td, textAlign: "right" }}>
-                          {canDeleteScans && (
+                {canDeleteScans && !isCounterClosed && (
                             <button
                               onClick={() => deleteCounterScan(row)}
                               disabled={busy || isFlightLoaded}

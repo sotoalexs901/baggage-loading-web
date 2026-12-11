@@ -1,3 +1,4 @@
+import { matchesLoad } from "../utils/operationalManifest";
 // src/pages/AircraftScanPage.jsx
 
 import React, {
@@ -8,7 +9,7 @@ import React, {
 } from "react";
 
 import {
-  addDoc,
+  addDoc, runTransaction, getDocsFromServer,
   collection,
   deleteDoc,
   doc,
@@ -653,7 +654,7 @@ export default function AircraftScanPage({
   ] = useState(false);
 
   const [
-    expectedBagTags,
+    subscribedTags,
     setExpectedBagTags,
   ] = useState([]);
 
@@ -1497,6 +1498,7 @@ export default function AircraftScanPage({
   const bagroomTotal =
     receivingScans.length;
 
+  const expectedBagTags = flight?.operationalTags ?? subscribedTags;
   const operationalExpectedTotal =
     typeof flight?.operationalExpectedBagCount === "number"
       ? flight.operationalExpectedBagCount
@@ -1506,7 +1508,9 @@ export default function AircraftScanPage({
           ? expectedBagTags.length
           : null;
 
-  const missingNow =
+  const missingNow = flight?.operationalTags
+    ? flight.operationalTags.filter(tag => !scans.some(s => normalizeBagTag(s.tag || s.id) === tag)).length
+    :
     typeof operationalExpectedTotal === "number"
       ? Math.max(
           0,
@@ -1855,6 +1859,10 @@ export default function AircraftScanPage({
         };
       }
 
+    if (Array.isArray(flight?.operationalTags)) {
+      return flight.operationalTags.includes(tag) ? {ok:true} :
+        {ok:false, message:"Tag is missing from the operational manifest. Contact Gate or Counter."};
+    }
       const allowRef =
         doc(
           db,
@@ -3999,12 +4007,7 @@ export default function AircraftScanPage({
         "-"
       );
 
-    const gateTotal =
-      typeof flightDoc
-        ?.checkedBagsTotal ===
-      "number"
-        ? flightDoc.checkedBagsTotal
-        : null;
+    const gateTotal = flightDoc?.operationalExpectedBagCount ?? flightDoc?.checkedBagsTotal ?? null;
 
     const aircraftTotal =
       aircraftRows.length;
@@ -4108,7 +4111,7 @@ export default function AircraftScanPage({
 
         body: [
           [
-            "Gate checked total",
+            "Operational expected total",
 
             gateTotal ===
             null
@@ -4563,12 +4566,7 @@ export default function AircraftScanPage({
 
             snapshot: {
               gateTotal:
-                typeof flight
-                  ?.checkedBagsTotal ===
-                "number"
-                  ? flight
-                      .checkedBagsTotal
-                  : null,
+            operationalExpectedTotal,
 
               receivingTotal:
                 loadingReceivingScans
@@ -4683,50 +4681,17 @@ export default function AircraftScanPage({
         return;
       }
 
-      const checkedTotal =
-        typeof flight.operationalExpectedBagCount === "number"
-          ? flight.operationalExpectedBagCount
-          : flight.checkedBagsTotal;
+    if (!matchesLoad(flight, loadedTagSet)) {
+      popup("Loading pending", !flight.counterReceivingClosed
+        ? "Counter must close Bags Receiving and verify the Bingo Sheet first."
+        : "Reconcile the exact tags before completing loading. Missing: " +
+          (missingExpectedTags.map(item => item.tag).join(", ") || "none") +
+          ". Check for unexpected scans.", "warning");
+      return;
+    }
+    const checkedTotal = flight.operationalExpectedBagCount;
 
-      if (
-        typeof checkedTotal !==
-        "number"
-      ) {
-        const message =
-          "Operational expected bag total is not available.";
-
-        await logAircraftIncident({
-          action:
-            "LOADING_COMPLETED",
-
-          status:
-            "WARNING",
-
-          severity:
-            "MEDIUM",
-
-          errorType:
-            "GATE_TOTAL_MISSING",
-
-          message,
-
-          metadata: {
-            aircraftTotal:
-              scans.length,
-          },
-        });
-
-        popup(
-          "Gate total missing",
-          "\u26A0\uFE0F Gate checked bags total not entered.\n\nGate Controller must enter total checked bags before completing loading.",
-          "warning"
-        );
-
-        return;
-      }
-
-      const aircraftTotal =
-        scans.length;
+      const aircraftTotal = scans.length;
 
       const missing =
         checkedTotal -
@@ -4868,12 +4833,15 @@ export default function AircraftScanPage({
                 true
               );
 
-              await setDoc(
-                doc(
-                  db,
-                  "flights",
-                  flightId
-                ),
+            await runTransaction(db, async tx => {
+              const ref = doc(db, "flights", flightId);
+              const live = (await tx.get(ref)).data();
+              const loaded = await getDocsFromServer(collection(ref, "aircraftScans"));
+              if (live?.aircraftLoadingCompleted || !matchesLoad(live, loaded.docs.map(d => normalizeBagTag(d.data().tag || d.id))) ||
+                  !matchesLoad(live, loadedTagSet)) {
+                throw new Error("The flight changed. Recheck Gate and Aircraft tags.");
+              }
+              tx.set(ref,
                 {
                   aircraftLoadingCompleted:
                     true,
@@ -4909,7 +4877,7 @@ export default function AircraftScanPage({
                     true,
                 }
               );
-
+            });
               await saveActionReport({
                 type:
                   "LOADING_COMPLETED",
@@ -6424,9 +6392,7 @@ export default function AircraftScanPage({
                   </strong>
                 </p>
 
-                {typeof flight
-                  ?.checkedBagsTotal ===
-                  "number" &&
+            {typeof operationalExpectedTotal === "number" &&
                   !loadingScans && (
                     <p
                       style={{
@@ -6437,7 +6403,7 @@ export default function AircraftScanPage({
                           "0.86rem",
                       }}
                     >
-                      Expected:{" "}
+              Operational Expected Total:{" "}
                       <strong>
                         {
                           operationalExpectedTotal ?? "-"

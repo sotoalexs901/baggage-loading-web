@@ -58,7 +58,7 @@ function assertBingoOperator(data) {
 
 function extractTenDigitTags(text) {
   const source = String(text || '');
-  const candidates = source.match(/(?:\d[\s-]*){10}/g) || [];
+  const candidates = source.match(/(?<!\d)\d(?:[ \t-]*\d){9}(?!\d)/g) || [];
 
   return Array.from(
     new Set(
@@ -436,7 +436,7 @@ exports.analyzeBingoSheet = functions
       );
     }
 
-    if (!storagePath.startsWith(`flights/${flightId}/bingoSheets/`)) {
+    if (flightId.includes("/") || !storagePath.startsWith(`flights/${flightId}/bingoSheets/`) || storagePath.split("/").length !== 4) {
       throw new functions.https.HttpsError(
         'permission-denied',
         'The Bingo Sheet image does not belong to this flight.'
@@ -455,6 +455,12 @@ exports.analyzeBingoSheet = functions
         );
       }
 
+      const [metadata] = await file.getMetadata();
+      if (!String(metadata.contentType || '').startsWith('image/') ||
+          metadata.metadata?.flightId !== flightId || metadata.metadata?.source !== 'COUNTER_CLOSE_BINGO' ||
+          Number(metadata.size) > 20 * 1024 * 1024) {
+        throw new functions.https.HttpsError('invalid-argument', 'Select a Bingo Sheet photo up to 20 MB.');
+      }
       const [buffer] = await file.download();
 
       const [result] = await visionClient.documentTextDetection({
